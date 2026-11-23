@@ -33,11 +33,12 @@ native/                     workspace Cargo (un seul Cargo.lock, un seul target/
 │   └── jpeg.rs       décodeur JPEG en processus (crate jpeg-decoder, sortie BGRA)
 ├── cli/     binaire headless : stats, dump de frames (PPM) — testable sans écran
 ├── gui/     application fenêtrée : winit + glutin + OpenGL + UI immediate-mode
-│   ├── main.rs       boucle d'événements, menu d'accueil, panneau de réglages
+│   ├── main.rs       boucle d'événements, menu d'accueil, modale de réglages
 │   ├── gl.rs         renderer OpenGL (tiles GPU + UI 2D + texte)
 │   ├── ui.rs         widgets immediate-mode (bouton, champ texte, case, dropdown)
 │   ├── font.rs       atlas de glyphes embarqué (ab_glyph, police système)
-│   └── vkmap.rs      table VK Windows → codes clavier
+│   ├── vkmap.rs      table VK Windows → codes clavier
+│   └── design/       maquettes Figcraft de l'UI (home-menu.figcraft + .png)
 ├── examples/mock_server.py   faux serveur spacedesk pour tester sans Windows
 └── packaging/                build-deb.sh + entrée .desktop
 ```
@@ -64,10 +65,13 @@ native/                     workspace Cargo (un seul Cargo.lock, un seul target/
 
 ## Interface graphique (GUI)
 
-Au lancement, un **menu d'accueil** s'affiche :
+Au lancement, un **menu d'accueil** s'affiche (carte centrée sur fond sombre,
+design de référence : `gui/design/home-menu.figcraft`) :
 
-- champ **Server IP** + **Port** + bouton **Connect** ;
-- bouton **Settings** ouvrant un panneau de réglages : transport, client type,
+- champ **Server IP** + **Port** + bouton **Connect**, pastille de statut ;
+- bouton **Settings** ouvrant une **modale de réglages** (scrim 45 % + carte
+  centrée ; `Échap`, le bouton `x` ou un clic hors de la modale la ferment) :
+  transport, client type,
   compression, qualité, sous-échantillonnage, FPS, **résolution** (liste
   déroulante : taille client / 1920x1080 / 1600x900 / 1366x768 / 1280x720 /
   1024x768 / 800x600 / **custom…** avec champ WxH), taille de fenêtre, HW accel,

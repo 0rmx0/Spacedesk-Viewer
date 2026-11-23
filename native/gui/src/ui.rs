@@ -2,24 +2,166 @@
 //! checkboxes and dropdowns, drawn with the GL renderer. Interaction state
 //! (mouse position/button, queued characters/keys) is fed once per frame via
 //! [`Ui::begin`]; widgets then both react and draw.
+//!
+//! Palette and radii come from the Figcraft design tokens
+//! (`design/home-menu.figcraft`, dark_modern preset).
 
 use crate::gl::Renderer;
 
-pub const COL_BG: [f32; 4] = [0.09, 0.10, 0.13, 1.0];
-pub const COL_PANEL: [f32; 4] = [0.13, 0.14, 0.18, 1.0];
-pub const COL_FIELD: [f32; 4] = [0.05, 0.06, 0.08, 1.0];
-pub const COL_BORDER: [f32; 4] = [0.35, 0.38, 0.45, 1.0];
-pub const COL_BORDER_FOCUS: [f32; 4] = [0.30, 0.55, 0.95, 1.0];
-pub const COL_BTN: [f32; 4] = [0.20, 0.24, 0.32, 1.0];
-pub const COL_BTN_HOT: [f32; 4] = [0.28, 0.34, 0.46, 1.0];
-pub const COL_BTN_PRESS: [f32; 4] = [0.16, 0.19, 0.26, 1.0];
-pub const COL_ACCENT: [f32; 4] = [0.20, 0.50, 0.95, 1.0];
-pub const COL_TEXT: [f32; 4] = [0.92, 0.93, 0.96, 1.0];
-pub const COL_TEXT_DIM: [f32; 4] = [0.55, 0.58, 0.65, 1.0];
-pub const COL_OK: [f32; 4] = [0.35, 0.85, 0.45, 1.0];
-pub const COL_ERR: [f32; 4] = [0.95, 0.35, 0.30, 1.0];
+const fn c(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
+    [
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0,
+        a as f32 / 255.0,
+    ]
+}
 
-pub const FIELD_H: f32 = 26.0;
+pub const COL_BG: [f32; 4] = c(0x09, 0x09, 0x0B, 0xFF); // canvas
+pub const COL_PANEL: [f32; 4] = c(0x18, 0x18, 0x1B, 0xFF); // cards
+pub const COL_FIELD: [f32; 4] = c(0x27, 0x27, 0x2A, 0xFF); // inputs / secondary buttons
+pub const COL_BORDER: [f32; 4] = c(0x3F, 0x3F, 0x46, 0xFF); // hover / modal outline
+pub const COL_BORDER_SOFT: [f32; 4] = c(0x27, 0x27, 0x2A, 0xFF); // dividers
+pub const COL_BORDER_FOCUS: [f32; 4] = c(0x63, 0x66, 0xF1, 0xFF); // focus ring
+pub const COL_BTN: [f32; 4] = c(0x27, 0x27, 0x2A, 0xFF);
+pub const COL_BTN_HOT: [f32; 4] = c(0x3F, 0x3F, 0x46, 0xFF);
+pub const COL_BTN_PRESS: [f32; 4] = c(0x1F, 0x1F, 0x23, 0xFF);
+pub const COL_ACCENT: [f32; 4] = c(0x63, 0x66, 0xF1, 0xFF); // brand primary
+pub const COL_ACCENT_HOT: [f32; 4] = c(0x81, 0x8C, 0xF8, 0xFF);
+pub const COL_ACCENT_PRESS: [f32; 4] = c(0x4F, 0x46, 0xE5, 0xFF);
+pub const COL_TEXT: [f32; 4] = c(0xFA, 0xFA, 0xFA, 0xFF);
+pub const COL_TEXT_DIM: [f32; 4] = c(0xA1, 0xA1, 0xAA, 0xFF);
+pub const COL_TEXT_FAINT: [f32; 4] = c(0x71, 0x71, 0x7A, 0xFF); // placeholders, section labels
+pub const COL_OK: [f32; 4] = c(0x34, 0xD3, 0x99, 0xFF);
+pub const COL_OK_BG: [f32; 4] = c(0x34, 0xD3, 0x99, 0x1F); // ~12% alpha
+pub const COL_ERR: [f32; 4] = c(0xF8, 0x71, 0x71, 0xFF);
+pub const COL_ERR_BG: [f32; 4] = c(0xF8, 0x71, 0x71, 0x1F);
+pub const COL_SCRIM: [f32; 4] = c(0x0F, 0x17, 0x2A, 0x73); // #0F172A @ 45%
+
+pub const FIELD_H: f32 = 40.0;
+pub const RADIUS_CTRL: f32 = 10.0;
+pub const RADIUS_BTN: f32 = 12.0;
+pub const RADIUS_CARD: f32 = 16.0;
+
+/// Baseline y for text of `scale` vertically centered in a box at `y`, `h` tall.
+pub fn baseline(y: f32, h: f32, scale: f32) -> f32 {
+    y + h / 2.0 + 7.0 * scale
+}
+
+/// Rounded rectangle approximated with horizontal slices (the GL renderer only
+/// has axis-aligned rects). `rad` is clamped to half the smaller dimension.
+pub fn draw_rounded(r: &Renderer, x: f32, y: f32, w: f32, h: f32, rad: f32, color: [f32; 4]) {
+    let rad = rad.max(0.0).min(w / 2.0).min(h / 2.0);
+    if rad <= 0.5 || w <= 0.0 || h <= 0.0 {
+        unsafe { r.draw_rect(x, y, w, h, color) };
+        return;
+    }
+    unsafe {
+        r.draw_rect(x, y + rad, w, h - 2.0 * rad, color);
+        let steps = (rad / 2.0).ceil().max(1.0) as i32;
+        let sh = rad / steps as f32;
+        for i in 0..steps {
+            let mid = (i as f32 + 0.5) * sh;
+            let inset = rad - (rad * rad - (rad - mid) * (rad - mid)).max(0.0).sqrt();
+            let ww = (w - 2.0 * inset).max(0.0);
+            r.draw_rect(x + inset, y + i as f32 * sh, ww, sh + 0.5, color);
+            r.draw_rect(
+                x + inset,
+                y + h - (i as f32 + 1.0) * sh,
+                ww,
+                sh + 0.5,
+                color,
+            );
+        }
+    }
+}
+
+/// Rounded-rect outline (same slicing as [`draw_rounded`]).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rounded_border(
+    r: &Renderer,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    rad: f32,
+    t: f32,
+    color: [f32; 4],
+) {
+    let rad = rad.max(0.0).min(w / 2.0).min(h / 2.0);
+    if rad <= 0.5 || w <= 0.0 || h <= 0.0 {
+        unsafe {
+            r.draw_rect(x, y, w, t, color);
+            r.draw_rect(x, y + h - t, w, t, color);
+            r.draw_rect(x, y, t, h, color);
+            r.draw_rect(x + w - t, y, t, h, color);
+        }
+        return;
+    }
+    unsafe {
+        r.draw_rect(x + rad, y, w - 2.0 * rad, t, color);
+        r.draw_rect(x + rad, y + h - t, w - 2.0 * rad, t, color);
+        r.draw_rect(x, y + rad, t, h - 2.0 * rad, color);
+        r.draw_rect(x + w - t, y + rad, t, h - 2.0 * rad, color);
+        let steps = (rad / 2.0).ceil().max(1.0) as i32;
+        let sh = rad / steps as f32;
+        for i in 0..steps {
+            let mid = (i as f32 + 0.5) * sh;
+            let inset = rad - (rad * rad - (rad - mid) * (rad - mid)).max(0.0).sqrt();
+            // top edge
+            r.draw_rect(
+                x + inset,
+                y + i as f32 * sh,
+                w - 2.0 * inset,
+                t.min(sh),
+                color,
+            );
+            // bottom edge
+            r.draw_rect(
+                x + inset,
+                y + h - (i as f32 + 1.0) * sh - t.min(sh) + sh,
+                w - 2.0 * inset,
+                t.min(sh),
+                color,
+            );
+            // left edge
+            r.draw_rect(
+                x + i as f32 * sh,
+                y + inset,
+                t.min(sh),
+                h - 2.0 * inset,
+                color,
+            );
+            // right edge
+            r.draw_rect(
+                x + w - (i as f32 + 1.0) * sh - t.min(sh) + sh,
+                y + inset,
+                t.min(sh),
+                h - 2.0 * inset,
+                color,
+            );
+        }
+    }
+}
+
+/// Small filled triangle (dropdown chevron), centered at `cx`, pointing down
+/// when `down` else up.
+pub fn draw_chevron(r: &Renderer, cx: f32, cy: f32, w: f32, h: f32, down: bool, color: [f32; 4]) {
+    let steps = (h / 2.0).ceil().max(1.0) as i32;
+    let sh = h / steps as f32;
+    unsafe {
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            let ww = if down { w * (1.0 - t) } else { w * t };
+            let yy = if down {
+                cy + i as f32 * sh
+            } else {
+                cy + h - (i as f32 + 1.0) * sh
+            };
+            r.draw_rect(cx - ww / 2.0, yy, ww.max(1.0), sh + 0.5, color);
+        }
+    }
+}
 
 struct PopupDraw {
     x: f32,
@@ -28,6 +170,10 @@ struct PopupDraw {
     options: &'static [&'static str],
     sel: usize,
 }
+
+/// id of the invisible full-viewport scrim layer used while the settings
+/// modal is open (clicking it closes the modal)
+const ID_SCRIM: u32 = 98;
 
 pub struct Ui {
     pub mouse: (f32, f32),
@@ -46,6 +192,9 @@ pub struct Ui {
     pub enter: bool,
     pub frame: u64,
     hot: u32,
+    /// true while the settings modal is open: base-menu widgets (ids < 100,
+    /// except the scrim) are then drawn but ignore input
+    pub modal_open: bool,
 }
 
 impl Ui {
@@ -65,6 +214,7 @@ impl Ui {
             enter: false,
             frame: 0,
             hot: 0,
+            modal_open: false,
         }
     }
 
@@ -101,7 +251,17 @@ impl Ui {
         self.popup_rect = (0.0, 0.0, 0.0, 0.0);
     }
 
+    /// Click on the modal scrim (full viewport) while the modal is open.
+    pub fn scrim_click(&mut self, vw: f32, vh: f32) -> bool {
+        let inside = self.hit(ID_SCRIM, 0.0, 0.0, vw, vh);
+        self.take_click(ID_SCRIM, inside)
+    }
+
     fn hit(&mut self, id: u32, x: f32, y: f32, w: f32, h: f32) -> bool {
+        // while the settings modal is open, base-menu widgets ignore input
+        if self.modal_open && id < 100 && id != ID_SCRIM {
+            return false;
+        }
         // while a popup is open, widgets underneath it must not capture input
         if self.open_popup != 0 && id != self.open_popup && id / 1000 != self.open_popup {
             let (px, py, pw, ph) = self.popup_rect;
@@ -148,23 +308,32 @@ impl Ui {
     ) -> bool {
         let inside = self.hit(id, x, y, w, h);
         let clicked = self.take_click(id, inside);
+        let rad = if h >= 40.0 { RADIUS_BTN } else { RADIUS_CTRL };
         let bg = if self.pressed == id && inside {
-            COL_BTN_PRESS
+            if accent {
+                COL_ACCENT_PRESS
+            } else {
+                COL_BTN_PRESS
+            }
         } else if self.hot == id {
-            COL_BTN_HOT
+            if accent {
+                COL_ACCENT_HOT
+            } else {
+                COL_BTN_HOT
+            }
         } else if accent {
             COL_ACCENT
         } else {
             COL_BTN
         };
+        let fg = if accent { COL_TEXT } else { COL_TEXT_DIM };
+        draw_rounded(r, x, y, w, h, rad, bg);
+        if !accent {
+            draw_rounded_border(r, x, y, w, h, rad, 1.0, COL_BORDER_SOFT);
+        }
+        let tw = r.text_width(1.0, label);
         unsafe {
-            r.draw_rect(x, y, w, h, bg);
-            r.draw_rect(x, y, w, 1.0, COL_BORDER);
-            r.draw_rect(x, y + h - 1.0, w, 1.0, COL_BORDER);
-            r.draw_rect(x, y, 1.0, h, COL_BORDER);
-            r.draw_rect(x + w - 1.0, y, 1.0, h, COL_BORDER);
-            let tw = r.text_width(1.0, label);
-            r.draw_text(x + (w - tw) / 2.0, y + h / 2.0 + 7.0, 1.0, label, COL_TEXT);
+            r.draw_text(x + (w - tw) / 2.0, baseline(y, h, 1.0), 1.0, label, fg);
         }
         clicked
     }
@@ -204,31 +373,27 @@ impl Ui {
             }
         }
         let enter = focused && self.enter;
+        draw_rounded(r, x, y, w, FIELD_H, RADIUS_CTRL, COL_FIELD);
+        if focused {
+            draw_rounded_border(r, x, y, w, FIELD_H, RADIUS_CTRL, 2.0, COL_BORDER_FOCUS);
+        } else if self.hot == id {
+            draw_rounded_border(r, x, y, w, FIELD_H, RADIUS_CTRL, 1.0, COL_BORDER);
+        }
+        let shown = if buf.is_empty() {
+            placeholder.to_string()
+        } else {
+            buf.clone()
+        };
+        let col = if buf.is_empty() {
+            COL_TEXT_FAINT
+        } else {
+            COL_TEXT
+        };
         unsafe {
-            r.draw_rect(x, y, w, FIELD_H, COL_FIELD);
-            let border = if focused {
-                COL_BORDER_FOCUS
-            } else {
-                COL_BORDER
-            };
-            r.draw_rect(x, y, w, 1.0, border);
-            r.draw_rect(x, y + FIELD_H - 1.0, w, 1.0, border);
-            r.draw_rect(x, y, 1.0, FIELD_H, border);
-            r.draw_rect(x + w - 1.0, y, 1.0, FIELD_H, border);
-            let shown = if buf.is_empty() {
-                placeholder.to_string()
-            } else {
-                buf.clone()
-            };
-            let col = if buf.is_empty() {
-                COL_TEXT_DIM
-            } else {
-                COL_TEXT
-            };
-            r.draw_text(x + 7.0, y + FIELD_H / 2.0 + 7.0, 1.0, &shown, col);
+            r.draw_text(x + 12.0, baseline(y, FIELD_H, 1.0), 1.0, &shown, col);
             if focused && self.frame % 60 < 35 {
                 let tw = r.text_width(1.0, buf);
-                r.draw_rect(x + 8.0 + tw, y + 5.0, 2.0, FIELD_H - 10.0, COL_TEXT);
+                r.draw_rect(x + 13.0 + tw, y + 10.0, 2.0, FIELD_H - 20.0, COL_TEXT);
             }
         }
         enter
@@ -247,21 +412,15 @@ impl Ui {
         if self.take_click(id, inside) {
             *checked = !*checked;
         }
+        draw_rounded(r, x, y, 18.0, 18.0, 5.0, COL_FIELD);
+        if self.hot == id {
+            draw_rounded_border(r, x, y, 18.0, 18.0, 5.0, 1.0, COL_BORDER_FOCUS);
+        }
+        if *checked {
+            draw_rounded(r, x + 4.0, y + 4.0, 10.0, 10.0, 3.0, COL_ACCENT);
+        }
         unsafe {
-            r.draw_rect(x, y, 18.0, 18.0, COL_FIELD);
-            let border = if self.hot == id {
-                COL_BORDER_FOCUS
-            } else {
-                COL_BORDER
-            };
-            r.draw_rect(x, y, 18.0, 1.0, border);
-            r.draw_rect(x, y + 17.0, 18.0, 1.0, border);
-            r.draw_rect(x, y, 1.0, 18.0, border);
-            r.draw_rect(x + 17.0, y, 1.0, 18.0, border);
-            if *checked {
-                r.draw_rect(x + 3.0, y + 3.0, 12.0, 12.0, COL_ACCENT);
-            }
-            r.draw_text(x + 26.0, y + 13.0, 1.0, label, COL_TEXT);
+            r.draw_text(x + 26.0, baseline(y, 18.0, 1.0), 1.0, label, COL_TEXT);
         }
     }
 
@@ -283,32 +442,27 @@ impl Ui {
             self.open_popup = if self.open_popup == id { 0 } else { id };
         }
         let open = self.open_popup == id;
-        unsafe {
-            r.draw_rect(x, y, w, FIELD_H, COL_FIELD);
-            let border = if open || self.hot == id {
-                COL_BORDER_FOCUS
-            } else {
-                COL_BORDER
-            };
-            r.draw_rect(x, y, w, 1.0, border);
-            r.draw_rect(x, y + FIELD_H - 1.0, w, 1.0, border);
-            r.draw_rect(x, y, 1.0, FIELD_H, border);
-            r.draw_rect(x + w - 1.0, y, 1.0, FIELD_H, border);
-            let cur = options.get(*sel).copied().unwrap_or("");
-            r.draw_text(x + 7.0, y + FIELD_H / 2.0 + 7.0, 1.0, cur, COL_TEXT);
-            let ax = x + w - 16.0;
-            r.draw_text(
-                ax,
-                y + FIELD_H / 2.0 + 7.0,
-                1.0,
-                if open { "^" } else { "v" },
-                COL_TEXT_DIM,
-            );
+        draw_rounded(r, x, y, w, FIELD_H, RADIUS_CTRL, COL_FIELD);
+        if open || self.hot == id {
+            draw_rounded_border(r, x, y, w, FIELD_H, RADIUS_CTRL, 1.0, COL_BORDER_FOCUS);
         }
+        let cur = options.get(*sel).copied().unwrap_or("");
+        unsafe {
+            r.draw_text(x + 12.0, baseline(y, FIELD_H, 1.0), 1.0, cur, COL_TEXT);
+        }
+        draw_chevron(
+            r,
+            x + w - 18.0,
+            y + FIELD_H / 2.0 - 3.0,
+            10.0,
+            6.0,
+            !open,
+            COL_TEXT_DIM,
+        );
         let mut changed = false;
         if open {
             for (i, _opt) in options.iter().enumerate() {
-                let oy = y + FIELD_H + i as f32 * FIELD_H;
+                let oy = y + FIELD_H + 4.0 + i as f32 * FIELD_H;
                 let iid = id.wrapping_mul(1000).wrapping_add(i as u32 + 1);
                 let inside = self.hit(iid, x, oy, w, FIELD_H);
                 if self.take_click(iid, inside) {
@@ -324,7 +478,7 @@ impl Ui {
                 self.open_popup = 0;
             }
             if self.open_popup == id {
-                self.popup_rect = (x, y + FIELD_H, w, options.len() as f32 * FIELD_H);
+                self.popup_rect = (x, y + FIELD_H + 4.0, w, options.len() as f32 * FIELD_H);
                 self.popups.push(PopupDraw {
                     x,
                     y,
@@ -344,25 +498,32 @@ impl Ui {
         let popups = std::mem::take(&mut self.popups);
         for p in &popups {
             let n = p.options.len() as f32;
-            unsafe {
-                r.draw_rect(p.x, p.y + FIELD_H, p.w, n * FIELD_H, COL_PANEL);
-                r.draw_rect(p.x, p.y + FIELD_H, p.w, 1.0, COL_BORDER);
-                r.draw_rect(p.x, p.y + FIELD_H + n * FIELD_H - 1.0, p.w, 1.0, COL_BORDER);
-                r.draw_rect(p.x, p.y + FIELD_H, 1.0, n * FIELD_H, COL_BORDER);
-                r.draw_rect(p.x + p.w - 1.0, p.y + FIELD_H, 1.0, n * FIELD_H, COL_BORDER);
-                for (i, opt) in p.options.iter().enumerate() {
-                    let oy = p.y + FIELD_H + i as f32 * FIELD_H;
-                    let hov = self.mouse.0 >= p.x
-                        && self.mouse.0 < p.x + p.w
-                        && self.mouse.1 >= oy
-                        && self.mouse.1 < oy + FIELD_H;
-                    if hov {
-                        r.draw_rect(p.x, oy, p.w, FIELD_H, COL_BTN_HOT);
-                    }
-                    if i == p.sel {
-                        r.draw_rect(p.x, oy, 3.0, FIELD_H, COL_ACCENT);
-                    }
-                    r.draw_text(p.x + 10.0, oy + FIELD_H / 2.0 + 7.0, 1.0, opt, COL_TEXT);
+            let py = p.y + FIELD_H + 4.0;
+            let ph = n * FIELD_H;
+            draw_rounded(r, p.x, py, p.w, ph, RADIUS_CTRL, COL_FIELD);
+            draw_rounded_border(r, p.x, py, p.w, ph, RADIUS_CTRL, 1.0, COL_BORDER);
+            for (i, opt) in p.options.iter().enumerate() {
+                let oy = py + i as f32 * FIELD_H;
+                let hov = self.mouse.0 >= p.x
+                    && self.mouse.0 < p.x + p.w
+                    && self.mouse.1 >= oy
+                    && self.mouse.1 < oy + FIELD_H;
+                if hov {
+                    draw_rounded(
+                        r,
+                        p.x + 2.0,
+                        oy + 2.0,
+                        p.w - 4.0,
+                        FIELD_H - 4.0,
+                        8.0,
+                        COL_BTN_HOT,
+                    );
+                }
+                if i == p.sel {
+                    draw_rounded(r, p.x + 3.0, oy + 4.0, 3.0, FIELD_H - 8.0, 1.5, COL_ACCENT);
+                }
+                unsafe {
+                    r.draw_text(p.x + 14.0, baseline(oy, FIELD_H, 1.0), 1.0, opt, COL_TEXT);
                 }
             }
         }

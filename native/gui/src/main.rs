@@ -34,7 +34,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use ui::{Ui, COL_BG, COL_BORDER, COL_ERR, COL_OK, COL_PANEL, COL_TEXT, COL_TEXT_DIM};
+use ui::{
+    baseline, draw_rounded, draw_rounded_border, Ui, COL_BG, COL_BORDER, COL_BORDER_SOFT, COL_ERR,
+    COL_ERR_BG, COL_OK, COL_OK_BG, COL_PANEL, COL_SCRIM, COL_TEXT, COL_TEXT_DIM, COL_TEXT_FAINT,
+    RADIUS_CARD,
+};
 use winit::event::{
     ElementState, Event, KeyEvent, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent,
 };
@@ -726,193 +730,329 @@ const ID_FULLSCREEN: u32 = 20;
 const ID_KVM: u32 = 21;
 const ID_RECONNECT: u32 = 22;
 const ID_VERBOSE: u32 = 23;
+/// base id of the modal's close button; modal widgets use base id + ID_MODAL
+const ID_MODAL: u32 = 100;
 
 fn draw_menu(state: &mut AppState, renderer: &Renderer, viewport: (u32, u32), window: &Window) {
     let ui = &mut state.ui;
     let s = &mut state.settings;
+    let (vw, vh) = (viewport.0 as f32, viewport.1 as f32);
+    ui.modal_open = state.show_settings;
+    if !state.show_settings {
+        ui.close_popup();
+    }
+    // modal widgets reuse the base ids shifted by ID_MODAL so the base menu
+    // can be input-blocked while the modal is open (see Ui::hit)
+    let m = |id: u32| id + ID_MODAL;
     unsafe {
         renderer.begin_ui(viewport);
-        renderer.draw_rect(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, COL_BG);
+        renderer.draw_rect(0.0, 0.0, vw, vh, COL_BG);
 
-        // title
-        renderer.draw_text(40.0, 78.0, 2.0, "spacedesk viewer", COL_TEXT);
-        renderer.draw_text(
-            42.0,
-            104.0,
+        // ---- base card, centered (figcraft: "Home - idle") ----
+        let card_w = (vw - 48.0).clamp(300.0, 720.0);
+        let card_h = 440.0f32;
+        let cx = ((vw - card_w) / 2.0).max(12.0);
+        let cy = ((vh - card_h) / 2.0).max(12.0);
+        let iw = card_w - 64.0; // inner width
+        draw_rounded(renderer, cx, cy, card_w, card_h, RADIUS_CARD, COL_PANEL);
+        draw_rounded_border(
+            renderer,
+            cx,
+            cy,
+            card_w,
+            card_h,
+            RADIUS_CARD,
             1.0,
+            COL_BORDER_SOFT,
+        );
+
+        // header: logo, title, subtitle, quit
+        draw_rounded(
+            renderer,
+            cx + 32.0,
+            cy + 32.0,
+            28.0,
+            28.0,
+            8.0,
+            ui::COL_ACCENT,
+        );
+        renderer.draw_text(
+            cx + 72.0,
+            baseline(cy + 28.0, 28.0, 1.2),
+            1.2,
+            "spacedesk viewer",
+            COL_TEXT,
+        );
+        renderer.draw_text(
+            cx + 72.0,
+            baseline(cy + 62.0, 16.0, 0.8),
+            0.8,
             "native Linux client - protocol v4.8",
             COL_TEXT_DIM,
         );
+        let quit = ui.button(
+            renderer,
+            ID_QUIT,
+            cx + card_w - 120.0,
+            cy + 32.0,
+            88.0,
+            36.0,
+            "Quit",
+            false,
+        );
+        renderer.draw_rect(cx + 32.0, cy + 92.0, iw, 1.0, COL_BORDER_SOFT);
 
-        // connection row
-        let row_y = 140.0;
-        renderer.draw_text(40.0, row_y + 19.0, 1.0, "Server IP:", COL_TEXT_DIM);
+        // connection section
+        renderer.draw_text(
+            cx + 32.0,
+            baseline(cy + 116.0, 16.0, 0.8),
+            0.8,
+            "CONNECTION",
+            COL_TEXT_FAINT,
+        );
+        let field_y = cy + 168.0;
+        let port_w = 120.0f32;
+        let server_w = (iw - port_w - 16.0).max(120.0);
+        let port_x = cx + 32.0 + server_w + 16.0;
+        renderer.draw_text(
+            cx + 32.0,
+            baseline(cy + 146.0, 18.0, 0.9),
+            0.9,
+            "Server",
+            COL_TEXT_DIM,
+        );
         let enter_host = ui.text_field(
             renderer,
             ID_HOST,
-            130.0,
-            row_y,
-            240.0,
+            cx + 32.0,
+            field_y,
+            server_w,
             &mut s.host,
             false,
             "e.g. 192.168.1.10",
         );
-        renderer.draw_text(390.0, row_y + 19.0, 1.0, "Port:", COL_TEXT_DIM);
+        renderer.draw_text(
+            port_x,
+            baseline(cy + 146.0, 18.0, 0.9),
+            0.9,
+            "Port",
+            COL_TEXT_DIM,
+        );
         let enter_port = ui.text_field(
             renderer,
             ID_PORT,
-            435.0,
-            row_y,
-            80.0,
+            port_x,
+            field_y,
+            port_w,
             &mut s.port,
             true,
             "28252",
         );
+
+        let btn_y = cy + 232.0;
         let connect = ui.button(
             renderer,
             ID_CONNECT,
-            535.0,
-            row_y - 4.0,
-            130.0,
-            34.0,
+            cx + 32.0,
+            btn_y,
+            160.0,
+            44.0,
             "Connect",
             true,
         );
         let settings_btn = ui.button(
             renderer,
             ID_SETTINGS,
-            680.0,
-            row_y - 4.0,
-            120.0,
-            34.0,
-            if state.show_settings {
-                "Hide settings"
-            } else {
-                "Settings"
-            },
-            false,
-        );
-        let quit = ui.button(
-            renderer,
-            ID_QUIT,
-            815.0,
-            row_y - 4.0,
-            90.0,
-            34.0,
-            "Quit",
+            cx + 204.0,
+            btn_y,
+            140.0,
+            44.0,
+            "Settings",
             false,
         );
         if settings_btn {
             state.show_settings = !state.show_settings;
-        }
-
-        // status line
-        let (scol, status) = if state.status.is_empty() {
-            (
-                COL_TEXT_DIM,
-                "enter the server address, then Connect".to_string(),
-            )
-        } else {
-            (
-                if state.status_ok { COL_OK } else { COL_ERR },
-                state.status.clone(),
-            )
-        };
-        renderer.draw_text(40.0, 205.0, 1.0, &status, scol);
-
-        // settings panel
-        if !state.show_settings {
+            ui.modal_open = state.show_settings;
             ui.close_popup();
         }
+
+        // status pill
+        let (fg, bg, status) = if state.status.is_empty() {
+            (
+                COL_OK,
+                COL_OK_BG,
+                "Ready - enter the server address, then Connect".to_string(),
+            )
+        } else if state.status_ok {
+            (COL_OK, COL_OK_BG, state.status.clone())
+        } else {
+            (COL_ERR, COL_ERR_BG, state.status.clone())
+        };
+        let py = cy + 300.0;
+        let ph = 30.0f32;
+        let stw = renderer.text_width(0.8, &status);
+        let pill_w = (stw + 48.0).min(iw);
+        draw_rounded(renderer, cx + 32.0, py, pill_w, ph, ph / 2.0, bg);
+        draw_rounded(renderer, cx + 46.0, py + 9.0, 12.0, 12.0, 6.0, fg);
+        renderer.draw_text(cx + 66.0, baseline(py, ph, 0.8), 0.8, &status, fg);
+
+        // footer hint
+        let hint = "Esc: back to menu - F11: fullscreen (in video)";
+        let hw = renderer.text_width(0.8, hint);
+        renderer.draw_text(
+            cx + 32.0 + (iw - hw) / 2.0,
+            baseline(cy + card_h - 52.0, 16.0, 0.8),
+            0.8,
+            hint,
+            COL_TEXT_FAINT,
+        );
+
+        // ---- settings modal (figcraft: "Home - settings open") ----
         if state.show_settings {
-            let px = 40.0;
-            let py = 230.0;
-            let pw = (viewport.0 as f32 - 80.0).max(600.0);
-            let ph = 320.0;
-            renderer.draw_rect(px, py, pw, ph, COL_PANEL);
-            renderer.draw_rect(px, py, pw, 1.0, COL_BORDER);
-            renderer.draw_rect(px, py + ph - 1.0, pw, 1.0, COL_BORDER);
-            renderer.draw_rect(px, py, 1.0, ph, COL_BORDER);
-            renderer.draw_rect(px + pw - 1.0, py, 1.0, ph, COL_BORDER);
-            renderer.draw_text(px + 16.0, py + 26.0, 1.0, "Settings", COL_TEXT);
+            renderer.draw_rect(0.0, 0.0, vw, vh, COL_SCRIM);
+            if ui.scrim_click(vw, vh) {
+                state.show_settings = false;
+                ui.modal_open = false;
+                ui.close_popup();
+            }
+            let modal_w = (vw - 32.0).clamp(300.0, 760.0);
+            let modal_h = (vh - 32.0).clamp(320.0, 560.0);
+            let mx = (vw - modal_w) / 2.0;
+            let my = ((vh - modal_h) / 2.0).max(8.0);
+            draw_rounded(renderer, mx, my, modal_w, modal_h, RADIUS_CARD, COL_PANEL);
+            draw_rounded_border(
+                renderer,
+                mx,
+                my,
+                modal_w,
+                modal_h,
+                RADIUS_CARD,
+                1.0,
+                COL_BORDER,
+            );
+            renderer.draw_text(
+                mx + 32.0,
+                baseline(my + 26.0, 24.0, 1.1),
+                1.1,
+                "Settings",
+                COL_TEXT,
+            );
+            let close = ui.button(
+                renderer,
+                ID_MODAL,
+                mx + modal_w - 68.0,
+                my + 24.0,
+                36.0,
+                36.0,
+                "x",
+                false,
+            );
+            if close {
+                state.show_settings = false;
+                ui.modal_open = false;
+                ui.close_popup();
+            }
+            renderer.draw_rect(mx + 32.0, my + 72.0, modal_w - 64.0, 1.0, COL_BORDER_SOFT);
 
-            let col1 = px + 20.0;
-            let col2 = px + pw / 2.0 + 10.0;
-            let label_w = 150.0;
-            let ctrl_x1 = col1 + label_w;
-            let ctrl_x2 = col2 + label_w;
-            let r0 = py + 44.0;
-            let step = 40.0;
+            let col_w = ((modal_w - 128.0) / 2.0).max(140.0);
+            let col1 = mx + 32.0;
+            let col2 = col1 + col_w + 64.0;
+            renderer.draw_text(
+                col1,
+                baseline(my + 96.0, 16.0, 0.8),
+                0.8,
+                "Stream",
+                COL_TEXT_FAINT,
+            );
+            renderer.draw_text(
+                col2,
+                baseline(my + 96.0, 16.0, 0.8),
+                0.8,
+                "Window & input",
+                COL_TEXT_FAINT,
+            );
+            let row = |i: usize| my + 124.0 + i as f32 * 64.0;
+            let label = |r: &Renderer, x: f32, y: f32, t: &str| {
+                r.draw_text(x, baseline(y, 18.0, 0.9), 0.9, t, COL_TEXT_DIM);
+            };
 
-            // column 1
-            let y = r0;
-            renderer.draw_text(col1, y + 19.0, 1.0, "Transport", COL_TEXT_DIM);
+            // column 1: stream
+            let y = row(0);
+            label(renderer, col1, y, "Transport");
             ui.dropdown(
                 renderer,
-                ID_TRANSPORT,
-                ctrl_x1,
-                y,
-                200.0,
+                m(ID_TRANSPORT),
+                col1,
+                y + 22.0,
+                col_w,
                 &TRANSPORT_OPTS,
                 &mut s.transport,
             );
-            let y = r0 + step;
-            renderer.draw_text(col1, y + 19.0, 1.0, "Client type", COL_TEXT_DIM);
+            let y = row(1);
+            label(renderer, col1, y, "Client type");
             ui.dropdown(
                 renderer,
-                ID_CLIENT_TYPE,
-                ctrl_x1,
-                y,
-                200.0,
+                m(ID_CLIENT_TYPE),
+                col1,
+                y + 22.0,
+                col_w,
                 &CLIENT_TYPE_OPTS,
                 &mut s.client_type,
             );
-            let y = r0 + step * 2.0;
-            renderer.draw_text(col1, y + 19.0, 1.0, "Compression", COL_TEXT_DIM);
+            let y = row(2);
+            label(renderer, col1, y, "Compression");
             ui.dropdown(
                 renderer,
-                ID_COMPRESSION,
-                ctrl_x1,
-                y,
-                200.0,
+                m(ID_COMPRESSION),
+                col1,
+                y + 22.0,
+                col_w,
                 &COMPRESSION_OPTS,
                 &mut s.compression,
             );
-            let y = r0 + step * 3.0;
-            renderer.draw_text(col1, y + 19.0, 1.0, "Quality (1-100)", COL_TEXT_DIM);
+            let y = row(3);
+            label(renderer, col1, y, "Quality (1-100)");
             ui.text_field(
                 renderer,
-                ID_QUALITY,
-                ctrl_x1,
-                y,
-                100.0,
+                m(ID_QUALITY),
+                col1,
+                y + 22.0,
+                120.0,
                 &mut s.quality,
                 true,
                 "70",
             );
-            let y = r0 + step * 4.0;
-            renderer.draw_text(col1, y + 19.0, 1.0, "Subsampling", COL_TEXT_DIM);
+            let y = row(4);
+            label(renderer, col1, y, "Subsampling");
             ui.dropdown(
                 renderer,
-                ID_SUBSAMPLING,
-                ctrl_x1,
-                y,
-                200.0,
+                m(ID_SUBSAMPLING),
+                col1,
+                y + 22.0,
+                col_w,
                 &SUBSAMPLING_OPTS,
                 &mut s.subsampling,
             );
-            let y = r0 + step * 5.0;
-            renderer.draw_text(col1, y + 19.0, 1.0, "FPS", COL_TEXT_DIM);
-            ui.dropdown(renderer, ID_FPS, ctrl_x1, y, 100.0, &FPS_OPTS, &mut s.fps);
-
-            // column 2
-            let y = r0;
-            renderer.draw_text(col2, y + 19.0, 1.0, "Resolution", COL_TEXT_DIM);
+            let y = row(5);
+            label(renderer, col1, y, "FPS");
             ui.dropdown(
                 renderer,
-                ID_RESOLUTION,
-                ctrl_x2,
-                y,
+                m(ID_FPS),
+                col1,
+                y + 22.0,
+                120.0,
+                &FPS_OPTS,
+                &mut s.fps,
+            );
+
+            // column 2: window & input
+            let y = row(0);
+            label(renderer, col2, y, "Resolution");
+            ui.dropdown(
+                renderer,
+                m(ID_RESOLUTION),
+                col2,
+                y + 22.0,
                 200.0,
                 &RESOLUTION_OPTS,
                 &mut s.res_mode,
@@ -920,90 +1060,90 @@ fn draw_menu(state: &mut AppState, renderer: &Renderer, viewport: (u32, u32), wi
             if s.res_mode == RESOLUTION_OPTS.len() - 1 {
                 ui.text_field(
                     renderer,
-                    ID_RES_CUSTOM,
-                    ctrl_x2 + 210.0,
-                    y,
-                    110.0,
+                    m(ID_RES_CUSTOM),
+                    col2 + 208.0,
+                    y + 22.0,
+                    (col_w - 208.0).max(80.0),
                     &mut s.res_custom,
                     false,
                     "WxH",
                 );
             }
-            let y = r0 + step;
-            renderer.draw_text(col2, y + 19.0, 1.0, "Window size", COL_TEXT_DIM);
+            let y = row(1);
+            label(renderer, col2, y, "Window size");
             ui.text_field(
                 renderer,
-                ID_WIN_W,
-                ctrl_x2,
-                y,
-                80.0,
+                m(ID_WIN_W),
+                col2,
+                y + 22.0,
+                96.0,
                 &mut s.win_w,
                 true,
                 "1280",
             );
-            renderer.draw_text(ctrl_x2 + 86.0, y + 19.0, 1.0, "x", COL_TEXT_DIM);
+            renderer.draw_text(
+                col2 + 104.0,
+                baseline(y + 22.0, ui::FIELD_H, 1.0),
+                1.0,
+                "x",
+                COL_TEXT_DIM,
+            );
             ui.text_field(
                 renderer,
-                ID_WIN_H,
-                ctrl_x2 + 100.0,
-                y,
-                80.0,
+                m(ID_WIN_H),
+                col2 + 120.0,
+                y + 22.0,
+                96.0,
                 &mut s.win_h,
                 true,
                 "720",
             );
-            let y = r0 + step * 2.0;
-            renderer.draw_text(col2, y + 19.0, 1.0, "HW accel", COL_TEXT_DIM);
+            let y = row(2);
+            label(renderer, col2, y, "HW accel");
             ui.dropdown(
                 renderer,
-                ID_HWACCEL,
-                ctrl_x2,
-                y,
-                200.0,
+                m(ID_HWACCEL),
+                col2,
+                y + 22.0,
+                col_w,
                 &HWACCEL_OPTS,
                 &mut s.hwaccel,
             );
-            let y = r0 + step * 3.0;
+            let y = row(3);
             ui.checkbox(
                 renderer,
-                ID_FULLSCREEN,
+                m(ID_FULLSCREEN),
                 col2,
-                y,
+                y + 22.0,
                 "start fullscreen",
                 &mut s.fullscreen,
             );
+            let y = row(4);
+            ui.checkbox(renderer, m(ID_KVM), col2, y + 22.0, "KVM", &mut s.kvm);
+            let y = row(5);
             ui.checkbox(
                 renderer,
-                ID_KVM,
-                col2 + 220.0,
-                y,
-                "mouse/keyboard control (KVM)",
-                &mut s.kvm,
-            );
-            let y = r0 + step * 4.0;
-            ui.checkbox(
-                renderer,
-                ID_RECONNECT,
+                m(ID_RECONNECT),
                 col2,
-                y,
+                y + 22.0,
                 "auto-reconnect",
                 &mut s.reconnect,
             );
+            let y = row(6);
             ui.checkbox(
                 renderer,
-                ID_VERBOSE,
-                col2 + 220.0,
-                y,
+                m(ID_VERBOSE),
+                col2,
+                y + 22.0,
                 "verbose logs",
                 &mut s.verbose,
             );
-            let y = r0 + step * 5.0;
             renderer.draw_text(
-                col2,
-                y + 19.0,
-                1.0,
-                "Esc: back to menu - F11: fullscreen (in video)",
-                COL_TEXT_DIM,
+                col1,
+                baseline(row(6), 16.0, 0.8),
+                0.8,
+                "changes apply on next connect",
+                COL_TEXT_FAINT,
             );
         }
 
@@ -1013,7 +1153,11 @@ fn draw_menu(state: &mut AppState, renderer: &Renderer, viewport: (u32, u32), wi
 
         state.settings.save_if_changed(&mut state.last_snap);
 
-        if connect || enter_host || enter_port || (ui.enter && ui.focus != 0) {
+        if connect
+            || enter_host
+            || enter_port
+            || (ui.enter && ui.focus != 0 && !state.show_settings)
+        {
             state.start_session(window);
         }
         if quit {
@@ -1269,7 +1413,12 @@ fn main() {
                                 match code {
                                     KeyCode::Backspace => state.backspace = true,
                                     KeyCode::Enter | KeyCode::NumpadEnter => state.enter = true,
-                                    KeyCode::Escape => state.ui.open_popup = 0,
+                                    KeyCode::Escape => {
+                                        state.ui.open_popup = 0;
+                                        if state.show_settings {
+                                            state.show_settings = false;
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
